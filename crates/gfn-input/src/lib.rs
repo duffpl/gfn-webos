@@ -18,7 +18,7 @@ use gfn_sdl::InputEvent;
 use opennow_streamer_platform_webos::{CapturedInput, CapturedInputQueue, RemoteCursor, RemoteCursorState};
 use opennow_streamer_protocol::text_input::TextInputError;
 
-use gamepad::{Gamepads, VirtualGamepad, VirtualGamepadState};
+use gamepad::Gamepads;
 pub use gamepad::{VirtualGamepad as PhoneGamepad, VirtualGamepadState as PhoneGamepadState};
 
 const KEEPALIVE: Duration = Duration::from_millis(100);

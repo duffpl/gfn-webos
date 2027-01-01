@@ -164,7 +164,7 @@ impl Gamepads {
         }
     }
 
-    fn virtual_report(&self) -> Option<CapturedInput> {
+    pub(super) fn virtual_report(&self) -> Option<CapturedInput> {
         self.slot(VIRTUAL_INSTANCE_ID).map(|slot| self.report(slot))
     }
 }
