@@ -28,6 +28,7 @@ mod screensaver;
 mod session;
 mod settings;
 mod ui;
+mod virtual_gamepad;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -274,6 +275,8 @@ fn run(args: &[String]) -> Result<(), String> {
         app.screenshot_after(std::time::Duration::from_secs_f64(delay), PathBuf::from(path));
     }
     let mut video = false;
+    let mut virtual_gamepad_server = None;
+    let mut virtual_gamepad_attempted = false;
 
     while !app.should_exit() {
         if quit.load(Ordering::Relaxed) {
@@ -350,6 +353,24 @@ fn run(args: &[String]) -> Result<(), String> {
             app.update(update, &mut input);
         }
         controller_use.streaming(app.is_streaming());
+        if app.is_streaming() && !virtual_gamepad_attempted {
+            virtual_gamepad_attempted = true;
+            match virtual_gamepad::Server::start(input.virtual_gamepad()) {
+                Ok(server) => {
+                    app.set_virtual_gamepad_info(Some(server.info().to_owned()));
+                    virtual_gamepad_server = Some(server);
+                }
+                Err(error) => {
+                    eprintln!("starting virtual gamepad server: {error}");
+                    app.set_virtual_gamepad_info(Some(format!("Phone gamepad server unavailable: {error}")));
+                }
+            }
+        } else if !app.is_streaming() && virtual_gamepad_attempted {
+            drop(virtual_gamepad_server.take());
+            app.set_virtual_gamepad_info(None);
+            virtual_gamepad_attempted = false;
+        }
+        input.set_virtual_enabled(app.stream_has_input());
         if app.stream_has_input() {
             input.tick();
         }

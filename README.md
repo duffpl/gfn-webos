@@ -77,7 +77,7 @@ This repository adds the TV side:
   They are applied when the next game starts.
 - A stats overlay: profile, server, fps, bitrate, ping, jitter, packet loss, decode time and
   display lag.
-- The stream menu: stats, the keyboard, and ending the session.
+- The stream menu: stats, the keyboard, phone gamepad setup, and ending the session.
 - Recovery when another app takes the screen: the decoder is reopened when you return.
 
 **Updates**
@@ -91,6 +91,10 @@ This repository adds the TV side:
   controller, so this is the way to connect one there. Paired pads are read directly from
   `/dev/input`.
 - Magic Remote as a mouse, scaled to the stream's resolution. The pointer hides when idle.
+- A phone-operated virtual gamepad over the local network. During a stream, open **Back → Phone
+  gamepad setup** on the TV, visit the displayed address (`TCP 8765`) on a phone on the same
+  network, and enter the pairing code. The page is served by the TV with no external assets;
+  disconnecting the phone releases all gamepad controls.
 - Colour keys:
   - Red: stats overlay;
   - Green: LG's on-screen keyboard while streaming, or play in the library;

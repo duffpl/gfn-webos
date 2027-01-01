@@ -11,14 +11,15 @@ mod gamepad;
 mod keymap;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gfn_sdl::InputEvent;
 use opennow_streamer_platform_webos::{CapturedInput, CapturedInputQueue, RemoteCursor, RemoteCursorState};
 use opennow_streamer_protocol::text_input::TextInputError;
 
-use gamepad::Gamepads;
+use gamepad::{Gamepads, VirtualGamepad, VirtualGamepadState};
+pub use gamepad::{VirtualGamepad as PhoneGamepad, VirtualGamepadState as PhoneGamepadState};
 
 const KEEPALIVE: Duration = Duration::from_millis(100);
 const VK_LSHIFT: u16 = 0xa0;
@@ -59,7 +60,8 @@ pub struct InputCapture {
     pressed_buttons: u8,
     /// A Ctrl+Alt release swallows the matching key-ups so the game never sees half a chord.
     swallowed: Vec<i32>,
-    gamepads: Gamepads,
+    gamepads: Arc<Mutex<Gamepads>>,
+    virtual_enabled: Arc<Mutex<bool>>,
     last_keepalive: Instant,
     typing: VecDeque<Typed>,
 }
@@ -77,7 +79,8 @@ impl InputCapture {
             pressed_keys: HashMap::new(),
             pressed_buttons: 0,
             swallowed: Vec::new(),
-            gamepads: Gamepads::default(),
+            gamepads: Arc::new(Mutex::new(Gamepads::default())),
+            virtual_enabled: Arc::new(Mutex::new(true)),
             last_keepalive: Instant::now(),
             typing: VecDeque::new(),
         }
@@ -175,20 +178,47 @@ impl InputCapture {
         self.flush_typing();
         if self.last_keepalive.elapsed() >= KEEPALIVE {
             self.last_keepalive = Instant::now();
-            for input in self.gamepads.keepalive() {
+            for input in lock(&self.gamepads).keepalive() {
                 self.queue.push(input);
             }
         }
     }
 
+    /// A cloneable handle for a network input source; updates use the same controller slots and
+    /// captured-input queue as SDL and Bluetooth controllers.
+    pub fn virtual_gamepad(&self) -> PhoneGamepad {
+        PhoneGamepad {
+            gamepads: Arc::clone(&self.gamepads),
+            queue: Arc::clone(&self.queue),
+            enabled: Arc::clone(&self.virtual_enabled),
+        }
+    }
+
+    /// Stops network updates reaching the game while an app menu is open. Re-enabling sends the
+    /// current report once so a controller that remained connected resumes cleanly.
+    pub fn set_virtual_enabled(&mut self, enabled: bool) {
+        let gamepads = lock(&self.gamepads);
+        let mut current = lock(&self.virtual_enabled);
+        if *current == enabled {
+            return;
+        }
+        *current = enabled;
+        drop(current);
+        if enabled
+            && let Some(report) = gamepads.virtual_report()
+        {
+            self.queue.push(report);
+        }
+    }
+
     pub fn controller_connected(&mut self, instance_id: i32) {
-        if let Some(input) = self.gamepads.connect(instance_id) {
+        if let Some(input) = lock(&self.gamepads).connect(instance_id) {
             self.queue.push(input);
         }
     }
 
     pub fn controller_disconnected(&mut self, instance_id: i32) {
-        if let Some(input) = self.gamepads.disconnect(instance_id) {
+        if let Some(input) = lock(&self.gamepads).disconnect(instance_id) {
             self.queue.push(input);
         }
     }
@@ -196,10 +226,15 @@ impl InputCapture {
     /// Lets go of everything the game holds (keys, buttons, controllers back to neutral) and, off
     /// the TV, gives the pointer back; for when the app takes input over, e.g. to show a menu.
     pub fn release(&mut self) {
+        let neutral_reports = {
+            let mut gamepads = lock(&self.gamepads);
+            *lock(&self.virtual_enabled) = false;
+            gamepads.neutral()
+        };
         self.release_all();
         self.typing.clear();
         self.queue.discard_text();
-        for input in self.gamepads.neutral() {
+        for input in neutral_reports {
             self.queue.push(input);
         }
         if !self.always_captured {
@@ -231,12 +266,12 @@ impl InputCapture {
                 });
             }
             InputEvent::ControllerButton { instance_id, button, pressed } => {
-                if let Some(input) = self.gamepads.button(instance_id, button, pressed) {
+                if let Some(input) = lock(&self.gamepads).button(instance_id, button, pressed) {
                     self.queue.push(input);
                 }
             }
             InputEvent::ControllerAxis { instance_id, axis, value } => {
-                if let Some(input) = self.gamepads.axis(instance_id, axis, value) {
+                if let Some(input) = lock(&self.gamepads).axis(instance_id, axis, value) {
                     self.queue.push(input);
                 }
             }
@@ -332,6 +367,10 @@ impl InputCapture {
         }
         self.pressed_buttons = 0;
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Server predefined cursor ids to `SDL_SystemCursor`, as the desktop client maps them.

@@ -103,6 +103,7 @@ enum Action {
     CloseMenu,
     ToggleStats,
     OpenKeyboard,
+    PhoneGamepad,
     EndSession,
     Takeover(Takeover),
     Bluetooth(Command),
@@ -155,6 +156,7 @@ pub struct App {
     controllers_focus: usize,
     stream_settings: StreamSettings,
     settings_path: PathBuf,
+    virtual_gamepad_info: Option<String>,
     settings_focus: usize,
     /// The conflict question the session thread is waiting on.
     takeover: Option<Sender<Takeover>>,
@@ -209,6 +211,7 @@ impl App {
             controllers_focus: 0,
             stream_settings,
             settings_path,
+            virtual_gamepad_info: None,
             settings_focus: 0,
             takeover: None,
             stats_visible: false,
@@ -320,6 +323,11 @@ impl App {
     }
 
     pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn set_virtual_gamepad_info(&mut self, info: Option<String>) {
+        self.virtual_gamepad_info = info;
         self.dirty = true;
     }
 
@@ -497,15 +505,19 @@ impl App {
 
     fn stream_menu(&self) -> Menu {
         let stats = if self.stats_visible { "Hide statistics" } else { "Show statistics" };
+        let mut items = vec![
+            ("Back to the game".into(), Action::CloseMenu),
+            ("Keyboard".into(), Action::OpenKeyboard),
+            (stats.into(), Action::ToggleStats),
+        ];
+        if self.virtual_gamepad_info.is_some() {
+            items.push(("Phone gamepad setup".into(), Action::PhoneGamepad));
+        }
+        items.push(("End session".into(), Action::EndSession));
         Menu::new(
             "",
             "",
-            vec![
-                ("Back to the game".into(), Action::CloseMenu),
-                ("Keyboard".into(), Action::OpenKeyboard),
-                (stats.into(), Action::ToggleStats),
-                ("End session".into(), Action::EndSession),
-            ],
+            items,
             Action::CloseMenu,
         )
     }
@@ -688,6 +700,10 @@ impl App {
             Action::CloseMenu => {}
             Action::ToggleStats => self.stats_visible = !self.stats_visible,
             Action::OpenKeyboard => self.open_keyboard(),
+            Action::PhoneGamepad => {
+                let info = self.virtual_gamepad_info.as_deref().unwrap_or("Phone gamepad server is not running.").to_owned();
+                self.menu = Some(Menu::new("Phone gamepad", info, vec![("Back".into(), Action::CloseMenu)], Action::CloseMenu));
+            }
             Action::EndSession => {
                 if let Some(handle) = &self.session {
                     handle.end();

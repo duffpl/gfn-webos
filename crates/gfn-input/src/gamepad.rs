@@ -1,10 +1,53 @@
 //! Up to four controllers in NVST slots 0-3, reported as full XInput-style state snapshots.
 
-use opennow_streamer_platform_webos::CapturedInput;
+use std::sync::{Arc, Mutex};
+
+use opennow_streamer_platform_webos::{CapturedInput, CapturedInputQueue};
 
 const SLOTS: usize = 4;
 const BUTTON_GUIDE: u8 = 5;
 const DEADZONE: f32 = 0.15;
+const VIRTUAL_INSTANCE_ID: i32 = i32::MIN;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VirtualGamepadState {
+    pub buttons: u16,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+#[derive(Clone)]
+pub struct VirtualGamepad {
+    gamepads: Arc<Mutex<Gamepads>>,
+    queue: Arc<CapturedInputQueue>,
+    enabled: Arc<Mutex<bool>>,
+}
+
+impl VirtualGamepad {
+    pub fn update(&self, state: VirtualGamepadState) -> bool {
+        let mut gamepads = lock(&self.gamepads);
+        let report = gamepads.set_virtual(state);
+        if let Some(report) = report {
+            if *lock(&self.enabled) {
+                self.queue.push(report);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn disconnect(&self) {
+        let mut gamepads = lock(&self.gamepads);
+        if let Some(report) = gamepads.disconnect(VIRTUAL_INSTANCE_ID) {
+            self.queue.push(report);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct State {
@@ -21,6 +64,20 @@ pub struct Gamepads {
 }
 
 impl Gamepads {
+    fn set_virtual(&mut self, state: VirtualGamepadState) -> Option<CapturedInput> {
+        let slot = self.slot(VIRTUAL_INSTANCE_ID).or_else(|| {
+            let slot = self.slots.iter().position(|s| s.instance_id.is_none())?;
+            self.slots[slot] = State { instance_id: Some(VIRTUAL_INSTANCE_ID), ..State::default() };
+            Some(slot)
+        });
+        let slot = slot?;
+        self.slots[slot].buttons = state.buttons;
+        self.slots[slot].left_trigger = state.lt;
+        self.slots[slot].right_trigger = state.rt;
+        self.slots[slot].raw = [state.lx, state.ly, state.rx, state.ry];
+        Some(self.report(slot))
+    }
+
     pub fn connect(&mut self, instance_id: i32) -> Option<CapturedInput> {
         if self.slot(instance_id).is_some() {
             return None;
@@ -106,6 +163,14 @@ impl Gamepads {
             right_stick_y: right_y.saturating_neg(),
         }
     }
+
+    fn virtual_report(&self) -> Option<CapturedInput> {
+        self.slot(VIRTUAL_INSTANCE_ID).map(|slot| self.report(slot))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn button_mask(button: u8) -> Option<u16> {
@@ -170,5 +235,40 @@ mod tests {
         assert_eq!((controller_id, bitmap, buttons), (0, 0x0202, 0));
         assert_eq!(pads.keepalive().len(), 1);
         assert_eq!(pads.button(99, 0, true), None);
+    }
+
+    #[test]
+    fn virtual_controller_uses_the_same_report_and_disconnects_neutral() {
+        let mut pads = Gamepads::default();
+        let Some(CapturedInput::Gamepad { controller_id, bitmap, buttons, left_trigger, right_stick_y, .. }) =
+            pads.set_virtual(VirtualGamepadState {
+                buttons: 0x1001,
+                lx: 0,
+                ly: i16::MAX,
+                rx: 0,
+                ry: i16::MIN,
+                lt: 128,
+                rt: 255,
+            })
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (controller_id, bitmap, buttons, left_trigger, right_stick_y),
+            (0, 0x0101, 0x1001, 128, i16::MAX)
+        );
+        let Some(CapturedInput::Gamepad { bitmap, buttons, left_trigger, right_trigger, .. }) = pads.disconnect(VIRTUAL_INSTANCE_ID) else {
+            panic!()
+        };
+        assert_eq!((bitmap, buttons, left_trigger, right_trigger), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn virtual_controller_does_not_overwrite_four_physical_slots() {
+        let mut pads = Gamepads::default();
+        for id in 0..SLOTS as i32 {
+            assert!(pads.connect(id).is_some());
+        }
+        assert!(pads.set_virtual(VirtualGamepadState::default()).is_none());
     }
 }
